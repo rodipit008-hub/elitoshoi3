@@ -344,11 +344,11 @@ async def generate_text_from_pollinations(
     quotes: list | None = None,
     allow_inference: bool = True,
 ):
-    models_to_try = [PREFERRED_TEXT_MODEL] + FALLBACK_TEXT_MODELS
-
+    models_to_try = [PREFERRED_TEXT_MODEL]
+    
     def _should_use_latex(s: str) -> bool:
         return bool(re.search(r'(\\(frac|sqrt|int|sum|prod|begin\{|\[|\())|[∑∏√∫≈≠≤≥^_]', s))
-
+    
     format_instruction = []
     if documents:
         doc_note = "Ниже приведены точные цитаты из документов. Сначала используй их как источники, затем добавь свои рассуждения."
@@ -357,35 +357,35 @@ async def generate_text_from_pollinations(
         format_instruction.append("Дай краткий, структурированный ответ без лишней разметки.")
     else:
         format_instruction.append("Дай подробный, структурированный ответ с шагами.")
-
+    
     if _should_use_latex(current_prompt_text):
         format_instruction.append("Если встречаются математические выражения, оформляй их LaTeX: простые — в $...$, сложные — в $$...$$ или \\[...\\]. Для обычного текста используй простой язык без LaTeX.")
     else:
         format_instruction.append("Отвечай обычным текстом без LaTeX, кроме случаев, когда это явно уместно.")
-
+    
     if quotes:
         quotes_text = '\n\n'.join([f"[ЦИТАТА] {q['context']}" for q in quotes])
         format_instruction.append("Вот цитаты:\n" + quotes_text)
-
+    
     enhanced_prompt = '\n\n'.join(format_instruction) + '\n\nВопрос: ' + current_prompt_text
-
+    
     current_user_content_parts = [{"type": "text", "text": enhanced_prompt}]
     if current_image_base64 and current_image_mime_type:
         current_user_content_parts.append({
             "type": "image_url",
             "image_url": {"url": f"data:{current_image_mime_type};base64,{current_image_base64}"}
         })
-
+    
     current_api_message = {"role": "user", "content": current_user_content_parts}
     api_payload_messages = (history_messages if history_messages else []) + [current_api_message]
-
+    
     for model_name in models_to_try:
         try:
             payload = {"model": model_name, "messages": api_payload_messages}
             response = requests.post(TEXT_GENERATION_OPENAI_URL, json=payload, headers={"Content-Type": "application/json"}, timeout=180)
             if response.status_code == 402:
-                logger.warning(f"Model {model_name} requires payment (402). Falling back to next model.")
-                continue
+                logger.error("Pollinations вернул 402 Payment Required для выбранной модели. Проверьте доступ и биллинг на стороне сервиса.")
+                return None, None, "Сервис модели временно недоступен: требуется оплата (402). Обратитесь к администратору сервиса."
             response.raise_for_status()
             api_response = response.json()
             if api_response.get("choices"):
