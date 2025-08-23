@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 # --- Configuration ---
 TEXT_GENERATION_OPENAI_URL = "https://text.pollinations.ai/openai"
 IMAGE_GENERATION_BASE_URL = "https://image.pollinations.ai/prompt/"
-PREFERRED_TEXT_MODEL = "openai-large"
+PREFERRED_TEXT_MODEL = "o3"
 FALLBACK_TEXT_MODELS = ["openai", "openai-fast", "llama", "mistral"]
 DEFAULT_IMAGE_MODEL = "flux"
 
@@ -105,9 +105,11 @@ def latex_to_pretty_block(latex_src: str) -> str:
     except Exception:
         # Fallback to unicode conversion; guard errors
         try:
-            return build_code_block(uplus.replace(clean))
+            uplus_input = re.sub(r'&', ' ', clean)
+            return build_code_block(uplus.replace(uplus_input))
         except Exception:
             simple = re.sub(r'\\,|\\!', ' ', latex_src)
+            simple = re.sub(r'&', ' ', simple)
             return build_code_block(simple)
 
 
@@ -180,8 +182,8 @@ def _convert_bare_latex_shortcuts(seg: str) -> str:
 
 
 def _apply_basic_markdown(seg: str) -> str:
-    # Headings (# .. ###### ..) -> bold line
-    seg = re.sub(r'(?m)^\s{0,3}#{1,6}\s+(.+)$', lambda m: f"<b>{m.group(1)}</b>", seg)
+    # Headings (# .. ###### ..) -> bold line with extra spacing
+    seg = re.sub(r'(?m)^\s{0,3}#{1,6}\s+(.+)$', lambda m: f"\n<b>{m.group(1)}</b>\n\n", seg)
     # Bold **text** and __text__
     seg = re.sub(r'\*\*(.+?)\*\*', lambda m: f"<b>{m.group(1)}</b>", seg)
     seg = re.sub(r'__(.+?)__', lambda m: f"<b>{m.group(1)}</b>", seg)
@@ -189,8 +191,10 @@ def _apply_basic_markdown(seg: str) -> str:
     seg = re.sub(r'`([^`]+)`', lambda m: build_code_inline(m.group(1)), seg)
     # Italic *text* (simple, non-greedy)
     seg = re.sub(r'(?<!\*)\*([^*]+?)\*(?!\*)', lambda m: f"<i>{m.group(1)}</i>", seg)
-    # Bullet lists -/*
-    seg = re.sub(r'(?m)^\s*[-*]\s+', '• ', seg)
+    # Bullet lists -> dot bullets with blank line before each item
+    seg = re.sub(r'(?m)^\s*[-*]\s+', '\n• ', seg)
+    # Horizontal rule '---' -> blank line
+    seg = re.sub(r'(?m)^-{3,}\s*$', '\n', seg)
     # Strip leftover markdown artifacts
     return seg
 
@@ -359,7 +363,7 @@ async def generate_text_from_pollinations(
         format_instruction.append("Дай подробный, структурированный ответ с шагами.")
     
     if _should_use_latex(current_prompt_text):
-        format_instruction.append("Если встречаются математические выражения, оформляй их LaTeX: простые — в $...$, сложные — в $$...$$ или \\[...\\]. Для обычного текста используй простой язык без LaTeX.")
+        format_instruction.append("Если встречаются математические выражения, оформляй их LaTeX: простые — в $...$, сложные — в $$...$$ или \\[...\\]. Не упоминай, что используешь LaTeX — просто оформляй формулы. Для обычного текста используй простой язык без LaTeX.")
     else:
         format_instruction.append("Отвечай обычным текстом без LaTeX, кроме случаев, когда это явно уместно.")
     
