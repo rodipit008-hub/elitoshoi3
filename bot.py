@@ -27,7 +27,7 @@ except ImportError:
 # Math rendering
 import sympy as sp
 from sympy.parsing.latex import parse_latex
-from unicodeitplus import unicodeit
+import unicodeitplus as uplus
 
 # Logging
 logging.basicConfig(
@@ -101,17 +101,17 @@ def latex_to_pretty_block(latex_src: str) -> str:
         return build_code_block(pretty)
     except Exception:
         # Fallback to unicode conversion
-        return build_code_block(unicodeit(clean))
+        return build_code_block(uplus.replace(clean))
 
 
 def latex_to_inline_unicode(latex_src: str) -> str:
     try:
         expr = parse_latex(latex_src)
-        simple = sp.sstr(expr)
-        u = unicodeit(simple)
+        latex_repr = sp.latex(expr)
+        u = uplus.replace(latex_repr)
         return build_code_inline(u)
     except Exception:
-        return build_code_inline(unicodeit(latex_src))
+        return build_code_inline(uplus.replace(latex_src))
 
 
 def render_math_to_html(text: str) -> str:
