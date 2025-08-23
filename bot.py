@@ -95,23 +95,40 @@ def build_code_block(text: str) -> str:
 
 def latex_to_pretty_block(latex_src: str) -> str:
     clean = latex_src.replace(r'\\,', ' ').replace(r'\\!', ' ').strip()
+    # Normalize matrix-like environments to pmatrix for better parser support
+    clean = re.sub(r'\\begin\{(bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|smallmatrix)\}', r'\\begin{pmatrix}', clean)
+    clean = re.sub(r'\\end\{(bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|smallmatrix)\}', r'\\end{pmatrix}', clean)
     try:
         expr = parse_latex(clean)
         pretty = sp.pretty(expr, use_unicode=True, num_columns=100)
         return build_code_block(pretty)
     except Exception:
-        # Fallback to unicode conversion
-        return build_code_block(uplus.replace(clean))
+        # Fallback to unicode conversion; guard errors
+        try:
+            return build_code_block(uplus.replace(clean))
+        except Exception:
+            simple = re.sub(r'\\,|\\!', ' ', latex_src)
+            return build_code_block(simple)
 
 
 def latex_to_inline_unicode(latex_src: str) -> str:
+    # Normalize matrix-like envs which don't make sense inline
+    clean = re.sub(r'\\begin\{(bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|smallmatrix)\}[\s\S]*?\\end\{\1\}', '[матрица]', latex_src)
     try:
-        expr = parse_latex(latex_src)
+        expr = parse_latex(clean)
         latex_repr = sp.latex(expr)
         u = uplus.replace(latex_repr)
         return build_code_inline(u)
     except Exception:
-        return build_code_inline(uplus.replace(latex_src))
+        try:
+            return build_code_inline(uplus.replace(clean))
+        except Exception:
+            # Minimal manual fallbacks for common constructs
+            s = clean
+            s = re.sub(r'\\frac\{([^{}]+)\}\{([^{}]+)\}', lambda m: f"{m.group(1)}⁄{m.group(2)}", s)
+            s = re.sub(r'\\sqrt\{([^{}]+)\}', lambda m: f"√({m.group(1)})", s)
+            s = re.sub(r'\\int_\{([^{}]+)\}\^\{([^{}]+)\}', lambda m: f"∫_{m.group(1)}^{m.group(2)}", s)
+            return build_code_inline(s)
 
 
 def render_math_to_html(text: str) -> str:
@@ -150,8 +167,50 @@ def render_math_to_html(text: str) -> str:
     return ''.join(out_parts)
 
 
-# --- Robust HTML splitting ---
+# Add: postprocessing helpers for Markdown and bare LaTeX outside code blocks
 CODEBLOCK_RE = re.compile(r'(<pre><code>[\s\S]*?</code></pre>)')
+
+
+def _convert_bare_latex_shortcuts(seg: str) -> str:
+    # inline \frac, \sqrt, definite integral when not in $...$
+    seg = re.sub(r'\\frac\{([^{}]+)\}\{([^{}]+)\}', lambda m: build_code_inline(f"{m.group(1)}⁄{m.group(2)}"), seg)
+    seg = re.sub(r'\\sqrt\{([^{}]+)\}', lambda m: build_code_inline(f"√({m.group(1)})"), seg)
+    seg = re.sub(r'\\int_\{([^{}]+)\}\^\{([^{}]+)\}', lambda m: build_code_inline(f"∫_{m.group(1)}^{m.group(2)}"), seg)
+    return seg
+
+
+def _apply_basic_markdown(seg: str) -> str:
+    # Headings (# .. ###### ..) -> bold line
+    seg = re.sub(r'(?m)^\s{0,3}#{1,6}\s+(.+)$', lambda m: f"<b>{m.group(1)}</b>", seg)
+    # Bold **text** and __text__
+    seg = re.sub(r'\*\*(.+?)\*\*', lambda m: f"<b>{m.group(1)}</b>", seg)
+    seg = re.sub(r'__(.+?)__', lambda m: f"<b>{m.group(1)}</b>", seg)
+    # Inline code `code`
+    seg = re.sub(r'`([^`]+)`', lambda m: build_code_inline(m.group(1)), seg)
+    # Italic *text* (simple, non-greedy)
+    seg = re.sub(r'(?<!\*)\*([^*]+?)\*(?!\*)', lambda m: f"<i>{m.group(1)}</i>", seg)
+    # Bullet lists -/*
+    seg = re.sub(r'(?m)^\s*[-*]\s+', '• ', seg)
+    # Strip leftover markdown artifacts
+    return seg
+
+
+def postprocess_html_text(html_text: str) -> str:
+    tokens = CODEBLOCK_RE.split(html_text)
+    out: list[str] = []
+    for t in tokens:
+        if not t:
+            continue
+        if CODEBLOCK_RE.fullmatch(t):
+            out.append(t)
+        else:
+            seg = _convert_bare_latex_shortcuts(t)
+            seg = _apply_basic_markdown(seg)
+            out.append(seg)
+    return ''.join(out)
+
+
+# --- Robust HTML splitting ---
 
 
 def split_html_message(html_text: str, max_len: int = TELEGRAM_MAX_MESSAGE_LENGTH) -> list[str]:
@@ -287,16 +346,22 @@ async def generate_text_from_pollinations(
 ):
     models_to_try = [PREFERRED_TEXT_MODEL] + FALLBACK_TEXT_MODELS
 
+    def _should_use_latex(s: str) -> bool:
+        return bool(re.search(r'(\\(frac|sqrt|int|sum|prod|begin\{|\[|\())|[∑∏√∫≈≠≤≥^_]', s))
+
     format_instruction = []
     if documents:
         doc_note = "Ниже приведены точные цитаты из документов. Сначала используй их как источники, затем добавь свои рассуждения."
         format_instruction.append(doc_note)
     if answer_format == ANSWER_FORMAT_BRIEF:
-        format_instruction.append("Дай краткий, но точный ответ.")
+        format_instruction.append("Дай краткий, структурированный ответ без лишней разметки.")
     else:
-        format_instruction.append("Дай подробный, структурированный ответ с пошаговым объяснением.")
-    # Math policy
-    format_instruction.append("Используй LaTeX для формул: простые в $...$, сложные в $$...$$ или \\[...\\]. Не вставляй HTML или Markdown разметку.")
+        format_instruction.append("Дай подробный, структурированный ответ с шагами.")
+
+    if _should_use_latex(current_prompt_text):
+        format_instruction.append("Если встречаются математические выражения, оформляй их LaTeX: простые — в $...$, сложные — в $$...$$ или \\[...\\]. Для обычного текста используй простой язык без LaTeX.")
+    else:
+        format_instruction.append("Отвечай обычным текстом без LaTeX, кроме случаев, когда это явно уместно.")
 
     if quotes:
         quotes_text = '\n\n'.join([f"[ЦИТАТА] {q['context']}" for q in quotes])
@@ -318,6 +383,9 @@ async def generate_text_from_pollinations(
         try:
             payload = {"model": model_name, "messages": api_payload_messages}
             response = requests.post(TEXT_GENERATION_OPENAI_URL, json=payload, headers={"Content-Type": "application/json"}, timeout=180)
+            if response.status_code == 402:
+                logger.warning(f"Model {model_name} requires payment (402). Falling back to next model.")
+                continue
             response.raise_for_status()
             api_response = response.json()
             if api_response.get("choices"):
@@ -332,7 +400,7 @@ async def generate_text_from_pollinations(
             logger.error(f"JSON decode error from model {model_name}: {json_err}")
         except Exception as e:
             logger.error(f"Unexpected error with model {model_name}: {e}")
-    return None, None, "Все текстовые модели не ответили корректно. Повторите попытку позже."
+    return None, None, "Сервисы генерации текста временно недоступны. Попробуйте позже."
 
 
 async def generate_image_from_pollinations(prompt_text: str, image_model: str = DEFAULT_IMAGE_MODEL):
@@ -475,9 +543,10 @@ async def send_combined_response(
     if model_used:
         parts.append(build_italic(f"Ответ сгенерирован моделью: {model_used}"))
 
-    # Render math to pretty HTML
+    # Render math to pretty HTML, then postprocess Markdown
     rendered_answer = render_math_to_html(answer_text)
-    parts.append("\n" + rendered_answer)
+    polished_answer = postprocess_html_text(rendered_answer)
+    parts.append("\n" + polished_answer)
 
     html_msg = "\n\n".join(parts)
     await send_html_message(bot, chat_id, html_msg)
